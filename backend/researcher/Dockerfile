@@ -20,6 +20,7 @@ COPY pyproject.toml uv.lock ./
 
 # Install Python dependencies during build
 # uv will automatically install packages for the container's architecture (linux/amd64)
+ENV UV_HTTP_TIMEOUT=120
 RUN uv sync --frozen --no-install-project
 
 # Copy application code

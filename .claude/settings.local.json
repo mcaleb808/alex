@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git:*)",
+      "WebSearch",
+      "WebFetch(domain:docs.litellm.ai)",
+      "WebFetch(domain:github.com)",
+      "Bash(uv pip:*)",
+      "WebFetch(domain:repost.aws)",
+      "WebFetch(domain:www.tech-reader.blog)",
+      "Bash(uv run:*)"
+    ]
+  }
+}

@@ -100,7 +100,7 @@ After deployment, Terraform will display important outputs. You need to save the
 First, get your API key using the command shown in Terraform output:
 ```bash
 # Replace the ID with the one from your Terraform output
-aws apigateway get-api-key --api-key YOUR_API_KEY_ID --include-value --query 'value' --output text
+aws apigateway get-api-key --api-key og6dti58t8 --include-value --query 'value' --output text
 ```
 
 ### Update Your .env File
