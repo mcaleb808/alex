@@ -8,7 +8,15 @@
       "Bash(uv pip:*)",
       "WebFetch(domain:repost.aws)",
       "WebFetch(domain:www.tech-reader.blog)",
-      "Bash(uv run:*)"
+      "Bash(uv run:*)",
+      "Read(//Users/caleb/projects/prod-repos/**)",
+      "Read(//Users/caleb/projects/**)",
+      "WebFetch(domain:edwarddonner.com)",
+      "WebFetch(domain:openai.com)",
+      "WebFetch(domain:platform.openai.com)",
+      "WebFetch(domain:openai.github.io)",
+      "Bash(terraform validate:*)",
+      "Bash(aws iam:*)"
     ]
   }
 }

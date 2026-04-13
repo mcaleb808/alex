@@ -6,11 +6,11 @@ import os
 import logging
 from typing import Dict, Any
 
-from agents.extensions.models.litellm_model import LitellmModel
-
 from templates import CHARTER_INSTRUCTIONS, create_charter_task
 
 logger = logging.getLogger()
+
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-5-nano")
 
 
 def analyze_portfolio(portfolio_data: Dict[str, Any]) -> str:
@@ -140,16 +140,8 @@ def analyze_portfolio(portfolio_data: Dict[str, Any]) -> str:
 def create_agent(job_id: str, portfolio_data: Dict[str, Any], db=None):
     """Create the charter agent without tools - will output JSON directly."""
     
-    # Get model configuration
-    model_id = os.getenv("BEDROCK_MODEL_ID", "us.anthropic.claude-3-7-sonnet-20250219-v1:0")
-    # Set region for LiteLLM Bedrock calls
-    bedrock_region = os.getenv("BEDROCK_REGION", "us-west-2")
-    os.environ["AWS_REGION_NAME"] = bedrock_region
-    
-    logger.info(f"Charter: Creating agent with model_id={model_id}, region={bedrock_region}")
-    logger.info(f"Charter: Job ID: {job_id}")
-    
-    model = LitellmModel(model=f"bedrock/{model_id}")
+    model = OPENAI_MODEL
+    logger.info(f"Charter: Creating agent with model={model}, job_id={job_id}")
     
     # Analyze the portfolio upfront
     portfolio_analysis = analyze_portfolio(portfolio_data)

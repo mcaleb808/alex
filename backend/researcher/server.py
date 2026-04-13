@@ -11,10 +11,6 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from dotenv import load_dotenv
 from agents import Agent, Runner, trace
-from agents.extensions.models.litellm_model import LitellmModel
-
-# Suppress LiteLLM warnings about optional dependencies
-logging.getLogger("LiteLLM").setLevel(logging.CRITICAL)
 
 # Import from our modules
 from context import get_agent_instructions, DEFAULT_RESEARCH_PROMPT
@@ -23,6 +19,8 @@ from tools import ingest_financial_document
 
 # Load environment
 load_dotenv(override=True)
+
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-5-nano")
 
 app = FastAPI(title="Alex Researcher Service")
 
@@ -41,29 +39,13 @@ async def run_research_agent(topic: str = None) -> str:
     else:
         query = DEFAULT_RESEARCH_PROMPT
 
-    # Please override these variables with the region you are using
-    # Other choices: us-west-2 (for OpenAI OSS models) and eu-central-1
-    REGION = "eu-west-1"
-    os.environ["AWS_REGION_NAME"] = REGION  # LiteLLM's preferred variable
-    os.environ["AWS_REGION"] = REGION  # Boto3 standard
-    os.environ["AWS_DEFAULT_REGION"] = REGION  # Fallback
-
-    # Please override this variable with the model you are using
-    # Common choices: bedrock/eu.amazon.nova-pro-v1:0 for EU and bedrock/us.amazon.nova-pro-v1:0 for US
-    # or bedrock/amazon.nova-pro-v1:0 if you are not using inference profiles
-    # bedrock/openai.gpt-oss-120b-1:0 for OpenAI OSS models
-    # bedrock/converse/us.anthropic.claude-sonnet-4-20250514-v1:0 for Claude Sonnet 4
-    # NOTE that nova-pro is needed to support tools and MCP servers; nova-lite is not enough - thank you Yuelin L.!
-    MODEL = "bedrock/eu.amazon.nova-pro-v1:0"
-    model = LitellmModel(model=MODEL)
-
     # Create and run the agent with MCP server
     with trace("Researcher"):
         async with create_playwright_mcp_server(timeout_seconds=60) as playwright_mcp:
             agent = Agent(
                 name="Alex Investment Researcher",
                 instructions=get_agent_instructions(),
-                model=model,
+                model=OPENAI_MODEL,
                 tools=[ingest_financial_document],
                 mcp_servers=[playwright_mcp],
             )
@@ -144,77 +126,9 @@ async def health():
         "alex_api_configured": bool(os.getenv("ALEX_API_ENDPOINT") and os.getenv("ALEX_API_KEY")),
         "timestamp": datetime.now(UTC).isoformat(),
         "debug_container": container_indicators,
-        "aws_region": os.environ.get("AWS_DEFAULT_REGION", "not set"),
-        "bedrock_model": "bedrock/amazon.nova-pro-v1:0",
+        "model": OPENAI_MODEL,
+        "openai_configured": bool(os.getenv("OPENAI_API_KEY")),
     }
-
-
-@app.get("/test-bedrock")
-async def test_bedrock():
-    """Test Bedrock connection directly."""
-    try:
-        import boto3
-
-        # Set ALL region environment variables
-        os.environ["AWS_REGION_NAME"] = "us-east-1"
-        os.environ["AWS_REGION"] = "us-east-1"
-        os.environ["AWS_DEFAULT_REGION"] = "us-east-1"
-
-        # Debug: Check what region boto3 is actually using
-        session = boto3.Session()
-        actual_region = session.region_name
-
-        # Try to create Bedrock client explicitly in us-west-2
-        client = boto3.client("bedrock-runtime", region_name="us-west-2")
-
-        # Debug: Try to list models to verify connection
-        try:
-            bedrock_client = boto3.client("bedrock", region_name="us-west-2")
-            models = bedrock_client.list_foundation_models()
-            openai_models = [
-                m["modelId"] for m in models["modelSummaries"] if "openai" in m["modelId"].lower()
-            ]
-        except Exception as list_error:
-            openai_models = f"Error listing: {str(list_error)}"
-
-        # Try basic model invocation with Nova Pro
-        model = LitellmModel(model="bedrock/amazon.nova-pro-v1:0")
-
-        agent = Agent(
-            name="Test Agent",
-            instructions="You are a helpful assistant. Be very brief.",
-            model=model,
-        )
-
-        result = await Runner.run(agent, input="Say hello in 5 words or less", max_turns=1)
-
-        return {
-            "status": "success",
-            "model": str(model.model),  # Use actual model from LitellmModel
-            "region": actual_region,
-            "response": result.final_output,
-            "debug": {
-                "boto3_session_region": actual_region,
-                "available_openai_models": openai_models,
-            },
-        }
-    except Exception as e:
-        import traceback
-
-        return {
-            "status": "error",
-            "error": str(e),
-            "type": type(e).__name__,
-            "traceback": traceback.format_exc(),
-            "debug": {
-                "boto3_session_region": session.region_name if "session" in locals() else "unknown",
-                "env_vars": {
-                    "AWS_REGION_NAME": os.environ.get("AWS_REGION_NAME"),
-                    "AWS_REGION": os.environ.get("AWS_REGION"),
-                    "AWS_DEFAULT_REGION": os.environ.get("AWS_DEFAULT_REGION"),
-                },
-            },
-        }
 
 
 if __name__ == "__main__":

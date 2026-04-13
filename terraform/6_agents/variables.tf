@@ -18,14 +18,10 @@ variable "vector_bucket" {
   type        = string
 }
 
-variable "bedrock_model_id" {
-  description = "Bedrock model ID to use for agents"
+variable "openai_model" {
+  description = "OpenAI model ID to use for agents (e.g. gpt-5-nano)"
   type        = string
-}
-
-variable "bedrock_region" {
-  description = "AWS region for Bedrock"
-  type        = string
+  default     = "gpt-5-nano"
 }
 
 variable "sagemaker_endpoint" {
@@ -66,10 +62,9 @@ variable "langfuse_host" {
   default     = "https://us.cloud.langfuse.com"
 }
 
-# OpenAI API key for tracing (required for OpenAI Agents SDK tracing)
+# OpenAI API key - required for agent LLM calls (was optional/tracing-only when using Bedrock)
 variable "openai_api_key" {
-  description = "OpenAI API key for enabling tracing in OpenAI Agents SDK"
+  description = "OpenAI API key for agent LLM calls"
   type        = string
-  default     = ""
   sensitive   = true
 }
