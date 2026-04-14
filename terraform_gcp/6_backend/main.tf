@@ -92,25 +92,25 @@ locals {
 
   # Common env vars that every backend service receives.
   base_env = {
-    CLOUD_PROVIDER    = "gcp"
-    GCP_PROJECT_ID    = var.project_id
-    GCP_REGION        = var.region
-    DB_HOST           = local.db_host
-    DB_NAME           = "alex"
-    DB_USER           = "alex_app"
-    DB_SSLMODE        = "require"
-    OPENAI_MODEL      = "gpt-5-nano"
-    PUBSUB_TOPIC      = "analysis-jobs"
-    VECTOR_NAMESPACE  = "research"
-    POLYGON_PLAN      = "free"
+    CLOUD_PROVIDER   = "gcp"
+    GCP_PROJECT_ID   = var.project_id
+    GCP_REGION       = var.region
+    DB_HOST          = local.db_host
+    DB_NAME          = "alex"
+    DB_USER          = "alex_app"
+    DB_SSLMODE       = "require"
+    OPENAI_MODEL     = "gpt-5-nano"
+    PUBSUB_TOPIC     = "analysis-jobs"
+    VECTOR_NAMESPACE = "research"
+    POLYGON_PLAN     = "free"
   }
 }
 
 resource "google_cloud_run_v2_service" "service" {
   for_each = toset(local.services)
 
-  name     = "alex-${each.value}"
-  location = var.region
+  name                = "alex-${each.value}"
+  location            = var.region
   deletion_protection = false
 
   # All services accept public HTTPS. Access is gated by IAM invoker bindings
@@ -169,6 +169,43 @@ resource "google_cloud_run_v2_service" "service" {
       env {
         name  = "FRONTEND_URL"
         value = var.frontend_origin
+      }
+
+      # API needs explicit CORS allowlist for the browser → cross-origin fetches.
+      # The frontend Cloud Run + LB sslip.io domain + localhost dev all need to
+      # be allowed. FastAPI's CORSMiddleware reads the comma-separated list.
+      dynamic "env" {
+        for_each = each.value == "api" ? {
+          CORS_ORIGINS = join(",", [
+            "https://34-49-17-192.sslip.io",
+            "https://alex-frontend-2i32qrsysq-ew.a.run.app",
+            "https://alex-frontend-${data.google_project.current.number}.${var.region}.run.app",
+            "http://localhost:3000",
+          ])
+        } : {}
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+
+      # Planner needs to know how to reach the four worker services.
+      # On AWS these were Lambda function names; on GCP they're Cloud Run URLs
+      # that the OIDC invoker (`backend/common/invoker.py`) POSTs to.
+      # We construct URLs using the deterministic `{name}-{project_number}.{region}.run.app`
+      # format rather than referencing the sibling resources, otherwise terraform
+      # sees a self-cycle on the `google_cloud_run_v2_service.service` for_each.
+      dynamic "env" {
+        for_each = each.value == "planner" ? {
+          TAGGER_URL     = "https://alex-tagger-${data.google_project.current.number}.${var.region}.run.app"
+          REPORTER_URL   = "https://alex-reporter-${data.google_project.current.number}.${var.region}.run.app"
+          CHARTER_URL    = "https://alex-charter-${data.google_project.current.number}.${var.region}.run.app"
+          RETIREMENT_URL = "https://alex-retirement-${data.google_project.current.number}.${var.region}.run.app"
+        } : {}
+        content {
+          name  = env.key
+          value = env.value
+        }
       }
 
       dynamic "env" {

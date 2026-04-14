@@ -101,17 +101,24 @@ resource "google_project_iam_member" "backend_deployer_roles" {
   member  = "serviceAccount:${google_service_account.backend_deployer.email}"
 }
 
-# Service account for deploy-frontend workflow (narrow)
+# Service account for deploy-frontend workflow.
+# Frontend now ships as an SSR Cloud Run service built on Cloud Build, so
+# this SA needs Cloud Build + Cloud Run + serviceAccountUser too — not just
+# the legacy GCS+LB roles for the abandoned static path.
 resource "google_service_account" "frontend_deployer" {
   account_id   = "frontend-deployer"
   display_name = "Frontend Deployer (GitHub Actions)"
-  description  = "Uploads to GCS bucket, invalidates CDN"
+  description  = "Builds + deploys the alex-frontend Cloud Run service"
 }
 
 resource "google_project_iam_member" "frontend_deployer_roles" {
   for_each = toset([
-    "roles/storage.objectAdmin",
-    "roles/compute.loadBalancerAdmin", # needed for urlMap cache invalidation
+    "roles/storage.objectAdmin",          # legacy GCS path; harmless to keep
+    "roles/compute.loadBalancerAdmin",    # CDN cache invalidation
+    "roles/run.developer",                # gcloud run deploy alex-frontend
+    "roles/cloudbuild.builds.editor",     # gcloud builds submit
+    "roles/iam.serviceAccountUser",       # set runtime SA on Cloud Run revisions
+    "roles/artifactregistry.writer",      # Cloud Build pushes the built image
   ])
   project = var.project_id
   role    = each.value

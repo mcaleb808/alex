@@ -1,0 +1,43 @@
+# SSR NextJS build for Cloud Run. The AWS deploy still uses `output: 'export'`
+# (static), this image flips to standalone server mode via NEXT_OUTPUT_MODE.
+#
+# Two-stage: builder compiles, runner only ships the standalone server +
+# .next/static + /public. Final image is small (~150MB) and starts in <1s.
+FROM node:24-slim AS builder
+
+WORKDIR /build
+
+COPY package.json package-lock.json ./
+RUN npm ci
+
+# Public env vars MUST be set at build time — NextJS bakes them into the JS.
+ARG NEXT_PUBLIC_API_URL
+ARG NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
+ARG NEXT_PUBLIC_CLERK_AFTER_SIGN_IN_URL=/dashboard
+ARG NEXT_PUBLIC_CLERK_AFTER_SIGN_UP_URL=/dashboard
+ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
+ENV NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY}
+ENV NEXT_PUBLIC_CLERK_AFTER_SIGN_IN_URL=${NEXT_PUBLIC_CLERK_AFTER_SIGN_IN_URL}
+ENV NEXT_PUBLIC_CLERK_AFTER_SIGN_UP_URL=${NEXT_PUBLIC_CLERK_AFTER_SIGN_UP_URL}
+ENV NEXT_OUTPUT_MODE=ssr
+ENV NEXT_TELEMETRY_DISABLED=1
+
+COPY . .
+RUN npm run build
+
+# ---------------------------------------------------------------------------
+FROM node:24-slim AS runner
+
+WORKDIR /app
+ENV NODE_ENV=production
+ENV NEXT_TELEMETRY_DISABLED=1
+ENV PORT=8080
+ENV HOSTNAME=0.0.0.0
+
+# Copy the standalone build output (server.js + minimal node_modules)
+COPY --from=builder /build/.next/standalone ./
+COPY --from=builder /build/.next/static ./.next/static
+COPY --from=builder /build/public ./public
+
+EXPOSE 8080
+CMD ["node", "server.js"]

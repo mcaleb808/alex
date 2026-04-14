@@ -1,13 +1,9 @@
 """Cloud-provider adapters for message queue, vector store, embeddings, and DB.
 
-Each adapter class exposes the same small surface the Alex backend already uses.
-The AWS classes wrap the pre-existing boto3 calls exactly as written; the GCP
-classes are new. `backend.common.config` picks which one to return.
-
-Why a shim at all? The migration from AWS to GCP touched four narrow seams in
-the codebase (SQS, S3 Vectors, SageMaker, Aurora Data API). A shim lets the
-AWS path stay bit-for-bit identical while the GCP path goes through new code,
-so the course project remains runnable on AWS once KYC verification clears.
+The AWS classes wrap pre-existing boto3 calls; the GCP classes target
+Pub/Sub, pgvector, OpenAI, and Cloud SQL. `backend.common.config` picks
+between them based on `CLOUD_PROVIDER`. Each adapter only matches the
+small surface the rest of Alex already uses, so callers don't change.
 """
 
 from __future__ import annotations
@@ -23,10 +19,6 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
-
-# ---------------------------------------------------------------------------
-# Message queue adapters
-# ---------------------------------------------------------------------------
 
 class SQSQueue:
     """AWS SQS publisher — wraps the existing boto3 send_message call."""
@@ -62,14 +54,9 @@ class PubSubQueue:
         self._topic_path = self._publisher.topic_path(project_id, topic)
 
     def send(self, payload: Dict[str, Any]) -> None:
-        data = json.dumps(payload).encode("utf-8")
-        future = self._publisher.publish(self._topic_path, data=data)
-        future.result(timeout=30)  # block until publish confirms
+        future = self._publisher.publish(self._topic_path, data=json.dumps(payload).encode("utf-8"))
+        future.result(timeout=30)
 
-
-# ---------------------------------------------------------------------------
-# Vector store adapters
-# ---------------------------------------------------------------------------
 
 class S3VectorsStore:
     """AWS S3 Vectors — mirrors the existing ingest_s3vectors.py + reporter code."""
@@ -145,13 +132,9 @@ class PgVectorStore:
 
 
 def _pgvector_literal(vec: List[float]) -> str:
-    """pgvector accepts text of form '[1.0,2.0,...]'."""
+    """pgvector wire format: '[1.0,2.0,...]'."""
     return "[" + ",".join(f"{x:.8f}" for x in vec) + "]"
 
-
-# ---------------------------------------------------------------------------
-# Embedding service adapters
-# ---------------------------------------------------------------------------
 
 class SageMakerEmbeddings:
     """AWS SageMaker embeddings — wraps the existing boto3 invoke_endpoint call."""
@@ -190,7 +173,7 @@ class OpenAIEmbeddings:
 
 
 def _flatten_hf_embedding(result: Any) -> List[float]:
-    """Unwrap the nested list the HuggingFace feature-extraction task returns."""
+    """Unwrap the nested list HuggingFace feature-extraction returns."""
     if isinstance(result, list) and result:
         if isinstance(result[0], list) and result[0]:
             if isinstance(result[0][0], list):
@@ -199,26 +182,17 @@ def _flatten_hf_embedding(result: Any) -> List[float]:
     return result
 
 
-# ---------------------------------------------------------------------------
-# Relational DB adapter — Cloud SQL Postgres (replaces Aurora Data API on GCP)
-# ---------------------------------------------------------------------------
-
 class CloudSQLClient:
-    """Drop-in replacement for DataAPIClient that talks to Cloud SQL Postgres.
+    """Drop-in replacement for `DataAPIClient` against Cloud SQL Postgres.
 
-    Matches the public surface of `backend.database.src.client.DataAPIClient`
-    exactly: execute, query, query_one, insert, update, delete, and the three
-    transaction methods. Parameter lists use the same `[{"name": x, "value": {...}}]`
-    shape as the AWS Data API so `backend/database/src/models.py` does not need
-    to change.
+    Matches its public surface (execute, query, query_one, insert, update,
+    delete, begin/commit/rollback_transaction) and accepts the same Data-API
+    parameter shape `[{"name": x, "value": {...}}]`, so `models.py` is
+    unchanged.
     """
 
     def __init__(self) -> None:
         self.database = os.environ.get("DB_NAME", "alex")
-
-    # ------------------------------------------------------------------
-    # Core
-    # ------------------------------------------------------------------
 
     def execute(
         self,
@@ -277,10 +251,6 @@ class CloudSQLClient:
         rows = self.query(sql, parameters)
         return rows[0] if rows else None
 
-    # ------------------------------------------------------------------
-    # CRUD sugar — identical signatures to DataAPIClient
-    # ------------------------------------------------------------------
-
     def insert(
         self,
         table: str,
@@ -323,13 +293,9 @@ class CloudSQLClient:
         response = self.execute(sql, params)
         return response.get("numberOfRecordsUpdated", 0)
 
-    # ------------------------------------------------------------------
-    # Transactions — opaque string ids so callers don't change
-    # ------------------------------------------------------------------
-
     def begin_transaction(self) -> str:
-        # Postgres uses connection-scoped transactions; we simulate the AWS
-        # token-based API by keeping a map of id → connection on the client.
+        # Map opaque ids to live connections; AWS Data API uses string txn ids
+        # so we keep the same surface even though Postgres txns are conn-scoped.
         import psycopg
 
         conn = psycopg.connect(_pg_dsn())
@@ -350,13 +316,9 @@ class CloudSQLClient:
             conn.rollback()
             conn.close()
 
-    # ------------------------------------------------------------------
-    # Helpers
-    # ------------------------------------------------------------------
-
     @staticmethod
     def _build_parameters(data: Dict[str, Any]) -> List[Dict]:
-        """Match DataAPIClient._build_parameters exactly."""
+        """Same Data-API param shape DataAPIClient produces."""
         if not data:
             return []
         out: List[Dict] = []
@@ -384,18 +346,13 @@ class CloudSQLClient:
 
 _txn_store: Dict[str, Any] = {}
 
-
-# ---------------------------------------------------------------------------
-# SQL / parameter translation (Data API :name → Postgres %s)
-# ---------------------------------------------------------------------------
-
 _PLACEHOLDER = re.compile(r":([A-Za-z_][A-Za-z0-9_]*)")
 
 
 def _translate_sql(sql: str, parameters: List[Dict]) -> tuple[str, List[Any]]:
     """Translate `:name` placeholders to `%s` positional args for psycopg."""
     values_by_name: Dict[str, Any] = {
-        p["name"]: _from_data_api_field(p["value"]) for p in parameters
+        p["name"]: _param_to_python(p["value"]) for p in parameters
     }
     positional: List[Any] = []
 
@@ -409,12 +366,31 @@ def _translate_sql(sql: str, parameters: List[Dict]) -> tuple[str, List[Any]]:
     return _PLACEHOLDER.sub(replace, sql), positional
 
 
-def _placeholder_for(value: Any, _name: str) -> str:
-    """Return the bound placeholder with any pg cast the old client would emit.
+def _param_to_python(field: Dict[str, Any]) -> Any:
+    """Extract a binding value for psycopg from a Data-API-shaped param.
 
-    DataAPIClient.insert/update append `::jsonb`, `::numeric`, `::date`,
-    `::timestamp` casts on the Data API side. We reproduce those for psycopg.
+    Distinct from `_from_data_api_field` (used for SELECT result rows): we
+    never auto-parse JSON-looking strings back to dicts here. JSONB columns
+    are bound as the original JSON string + `::jsonb` cast; binding a `dict`
+    raises `cannot adapt type 'dict' using placeholder '%s'`.
     """
+    if field.get("isNull"):
+        return None
+    if "booleanValue" in field:
+        return field["booleanValue"]
+    if "longValue" in field:
+        return field["longValue"]
+    if "doubleValue" in field:
+        return field["doubleValue"]
+    if "stringValue" in field:
+        return field["stringValue"]
+    if "blobValue" in field:
+        return field["blobValue"]
+    return None
+
+
+def _placeholder_for(value: Any, _name: str) -> str:
+    """`:name[::cast]` matching the cast DataAPIClient.insert/update emits."""
     if isinstance(value, (dict, list)):
         return f":{_name}::jsonb"
     if isinstance(value, Decimal):
@@ -469,19 +445,9 @@ def _from_data_api_field(field: Dict[str, Any]) -> Any:
     return None
 
 
-# ---------------------------------------------------------------------------
-# Cloud SQL connection string
-# ---------------------------------------------------------------------------
-
 def _pg_dsn() -> str:
-    """Build a psycopg DSN from env vars.
-
-    Expected env vars on GCP:
-      DB_HOST     — Cloud SQL private IP (e.g. 10.120.0.3)
-      DB_NAME     — database name (default: alex)
-      DB_USER     — user (default: alex_app)
-      DB_PASSWORD — password from Secret Manager
-      DB_SSLMODE  — optional, defaults to "require"
+    """psycopg DSN built from `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`,
+    optional `DB_SSLMODE` (default `require`).
     """
     host = os.environ["DB_HOST"]
     db = os.environ.get("DB_NAME", "alex")

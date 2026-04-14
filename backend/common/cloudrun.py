@@ -1,13 +1,10 @@
-"""Utilities shared by Cloud Run entry points.
+"""FastAPI wrappers used by the per-service Cloud Run entry points.
 
-Each agent keeps its existing `lambda_handler(event, context)` function. The
-Cloud Run entry points in this package wrap them in a minimal FastAPI app:
-- Planner consumes Pub/Sub push messages (different envelope shape).
-- All other agents receive direct HTTP POSTs from the planner with the same
+Each agent keeps its existing `lambda_handler(event, context)` function;
+these helpers wrap it in a tiny FastAPI app so it can run on Cloud Run.
+- Planner consumes Pub/Sub push messages (a different envelope shape).
+- All other agents accept a direct POST from the planner with the same
   JSON payload the Lambda handler already expects.
-
-Shared concerns (health check, Pub/Sub envelope parsing, JSON handler plumbing)
-live here to keep each per-service app a few lines long.
 """
 
 from __future__ import annotations
@@ -17,20 +14,16 @@ import json
 import logging
 from typing import Any, Awaitable, Callable, Dict
 
+import anyio
 from fastapi import FastAPI, HTTPException, Request
 
 logger = logging.getLogger(__name__)
 
 HandlerFn = Callable[[Dict[str, Any], Any], Dict[str, Any]]
-AsyncHandlerFn = Callable[[Dict[str, Any], Any], Awaitable[Dict[str, Any]]]
 
 
 def make_http_app(handler: HandlerFn, service_name: str) -> FastAPI:
-    """Build a FastAPI app that forwards POSTed JSON straight to a Lambda handler.
-
-    Matches the tagger/reporter/charter/retirement calling convention:
-    planner POSTs the same payload the Lambda handler already expects.
-    """
+    """FastAPI app that forwards POSTed JSON to a Lambda-shaped handler."""
     app = FastAPI(title=service_name)
 
     @app.get("/healthz")
@@ -44,10 +37,8 @@ def make_http_app(handler: HandlerFn, service_name: str) -> FastAPI:
         except json.JSONDecodeError as exc:
             raise HTTPException(status_code=400, detail=f"invalid json: {exc}") from exc
 
-        # The existing Lambda handler is synchronous; run in thread pool so we
-        # don't block the event loop on long-running CPU/IO.
-        import anyio
-
+        # Lambda handler is sync — push to a worker thread so the event loop
+        # stays free for other in-flight requests on the same instance.
         result = await anyio.to_thread.run_sync(handler, event, None)
 
         if isinstance(result, dict) and "statusCode" in result:
@@ -67,11 +58,9 @@ def make_pubsub_app(
     async_runner: Callable[[str], Awaitable[None]],
     service_name: str,
 ) -> FastAPI:
-    """Build a FastAPI app that receives Pub/Sub push messages.
+    """FastAPI app that decodes a Pub/Sub push envelope into a job_id call.
 
-    Pub/Sub push envelope:
-        {"message": {"data": "<base64 json>", "attributes": {...}},
-         "subscription": "..."}
+    Envelope shape: {"message": {"data": "<base64 json>", ...}, "subscription": "..."}.
     """
     app = FastAPI(title=service_name)
 
@@ -89,8 +78,7 @@ def make_pubsub_app(
         if "message" not in envelope:
             raise HTTPException(status_code=400, detail="missing message")
 
-        msg = envelope["message"]
-        data_b64 = msg.get("data") or ""
+        data_b64 = envelope["message"].get("data") or ""
         try:
             decoded = base64.b64decode(data_b64).decode("utf-8")
             payload = json.loads(decoded) if decoded else {}
@@ -99,15 +87,14 @@ def make_pubsub_app(
 
         job_id = payload.get("job_id")
         if not job_id:
-            # Return 200 with no-op — the message is malformed, not retryable.
+            # Drop with 200 — malformed message isn't worth retrying.
             logger.warning("pubsub message missing job_id; dropping: %s", payload)
             return {"status": "dropped"}
 
         try:
             await async_runner(str(job_id))
-        except Exception as exc:  # noqa: BLE001 — surface to Pub/Sub for retry/DLQ
+        except Exception as exc:  # noqa: BLE001 — let Pub/Sub retry / DLQ
             logger.exception("%s failed for job %s", service_name, job_id)
-            # 5xx tells Pub/Sub to retry; after max_delivery_attempts it goes to DLQ.
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
         return {"status": "ok"}

@@ -19,18 +19,13 @@ permissions:
 env:
   GCP_PROJECT_ID: cyber-analyzer-492905
   GCP_REGION: europe-west1
+  REGISTRY: europe-west1-docker.pkg.dev/cyber-analyzer-492905/alex-images
 
 jobs:
-  build-and-upload:
+  build-and-deploy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: "npm"
-          cache-dependency-path: frontend/package-lock.json
 
       - uses: ./.github/actions/gcp-auth
         with:
@@ -38,25 +33,22 @@ jobs:
           service_account: ${{ secrets.GCP_FRONTEND_DEPLOYER_SA }}
           project_id: ${{ env.GCP_PROJECT_ID }}
 
-      - name: Install deps
-        working-directory: frontend
-        run: npm ci
-
-      - name: Build (NextJS static export)
-        working-directory: frontend
-        env:
-          NEXT_PUBLIC_API_URL: ${{ vars.API_URL }}
-          NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }}
-          NEXT_PUBLIC_CLERK_AFTER_SIGN_IN_URL: /dashboard
-          NEXT_PUBLIC_CLERK_AFTER_SIGN_UP_URL: /dashboard
-        run: npm run build
-
-      - name: Sync to GCS
+      # Build the SSR image on Cloud Build (native linux/amd64, hot AR cache).
+      # NEXT_PUBLIC_* envs are baked in at build time via cloudbuild.yaml subs.
+      - name: Build image (Cloud Build)
         run: |
-          BUCKET=$(gcloud storage buckets list --project=${{ env.GCP_PROJECT_ID }} \
-            --filter="name~alex-frontend" --format='value(name)' | head -1)
-          if [ -z "$BUCKET" ]; then
-            echo "No frontend bucket found — run terraform_gcp/7_frontend first"; exit 1
-          fi
-          gcloud storage rsync frontend/out "gs://$BUCKET" --recursive --delete-unmatched-destination-objects
-          echo "Uploaded to gs://$BUCKET — https://storage.googleapis.com/$BUCKET/index.html"
+          TAG="${GITHUB_SHA::12}"
+          gcloud builds submit frontend \
+            --config=frontend/cloudbuild.yaml \
+            --substitutions=_TAG=${TAG},_API_URL=https://34-49-17-192.sslip.io,_CLERK_PK=${{ secrets.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }} \
+            --project=${{ env.GCP_PROJECT_ID }}
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+
+      - name: Deploy Cloud Run revision
+        run: |
+          gcloud run deploy alex-frontend \
+            --image=${{ env.REGISTRY }}/frontend:${{ env.TAG }} \
+            --region=${{ env.GCP_REGION }} \
+            --project=${{ env.GCP_PROJECT_ID }} \
+            --revision-suffix=${{ env.TAG }} \
+            --quiet

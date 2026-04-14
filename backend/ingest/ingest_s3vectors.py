@@ -1,30 +1,28 @@
-"""
-Ingest handler for Alex — routes through backend.common.config so it runs on
-either the AWS stack (SageMaker + S3 Vectors) or the GCP stack (OpenAI +
-pgvector). The Lambda handler shape is preserved so the existing AWS API
-Gateway integration keeps working; the Cloud Run entry point calls
-`lambda_handler(event, None)` with a compatible event shape.
+"""Ingest handler — routes through backend.common.config so it runs on
+AWS (SageMaker + S3 Vectors) or GCP (OpenAI + pgvector). The Lambda
+event shape is preserved so the existing API Gateway integration is
+unchanged.
 """
 
-import datetime
 import json
+import logging
 import os
 import uuid
+from datetime import datetime, timezone
 
 try:
     from common.config import get_embeddings, get_vectors
-except ImportError:  # when invoked from outside the bundled image layout
+except ImportError:
     from backend.common.config import get_embeddings, get_vectors
 
-# Kept for AWS env parity — the GCP namespace comes from env `VECTOR_NAMESPACE`.
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+
 INDEX_NAME = os.environ.get("INDEX_NAME", "financial-research")
 
 
 def lambda_handler(event, _context):
-    """
-    Accepts `event["body"]` (stringified JSON or dict) containing:
-        {"text": "…", "metadata": {...}}
-    """
+    """Accepts `event["body"]` (string or dict) of `{"text": str, "metadata": dict}`."""
     try:
         body = event.get("body", {})
         if isinstance(body, str):
@@ -39,18 +37,16 @@ def lambda_handler(event, _context):
                 "body": json.dumps({"error": "Missing required field: text"}),
             }
 
-        print(f"Getting embedding for text: {text[:100]}...")
+        logger.info("Embedding text (len=%d): %s...", len(text), text[:80])
         embedding = get_embeddings().embed([text])[0]
 
         vector_id = str(uuid.uuid4())
-        enriched_metadata = {
-            "text": text,
-            "timestamp": datetime.datetime.utcnow().isoformat(),
-            **metadata,
-        }
-
-        print(f"Storing vector id={vector_id}")
-        get_vectors().put(vector_id, embedding, enriched_metadata)
+        get_vectors().put(
+            vector_id,
+            embedding,
+            {"text": text, "timestamp": datetime.now(timezone.utc).isoformat(), **metadata},
+        )
+        logger.info("Stored vector %s", vector_id)
 
         return {
             "statusCode": 200,
@@ -60,6 +56,6 @@ def lambda_handler(event, _context):
             }),
         }
 
-    except Exception as exc:  # pragma: no cover — logged for platform visibility
-        print(f"Ingest error: {exc}")
+    except Exception as exc:
+        logger.exception("Ingest error")
         return {"statusCode": 500, "body": json.dumps({"error": str(exc)})}
