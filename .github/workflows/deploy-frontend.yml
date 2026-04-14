@@ -52,3 +52,27 @@ jobs:
             --project=${{ env.GCP_PROJECT_ID }} \
             --revision-suffix=${{ env.TAG }} \
             --quiet
+
+      - name: Summary
+        run: |
+          RUN_URL=$(gcloud run services describe alex-frontend \
+            --project=${{ env.GCP_PROJECT_ID }} --region=${{ env.GCP_REGION }} \
+            --format='value(status.url)')
+          REV=$(gcloud run services describe alex-frontend \
+            --project=${{ env.GCP_PROJECT_ID }} --region=${{ env.GCP_REGION }} \
+            --format='value(status.latestReadyRevisionName)')
+          LB_IP=$(gcloud compute addresses describe alex-frontend-ip \
+            --project=${{ env.GCP_PROJECT_ID }} --global \
+            --format='value(address)' 2>/dev/null || echo "")
+          PUBLIC_URL="https://${LB_IP//./-}.sslip.io"
+          {
+            echo "## 🚀 Frontend deployed"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Public URL (LB + CDN) | <$PUBLIC_URL> |"
+            echo "| Cloud Run direct URL | <$RUN_URL> |"
+            echo "| Revision | \`$REV\` |"
+            echo "| Image | \`${{ env.REGISTRY }}/frontend:${{ env.TAG }}\` |"
+            echo "| Logs | [Cloud Logging](https://console.cloud.google.com/run/detail/${{ env.GCP_REGION }}/alex-frontend/logs?project=${{ env.GCP_PROJECT_ID }}) |"
+          } >> "$GITHUB_STEP_SUMMARY"

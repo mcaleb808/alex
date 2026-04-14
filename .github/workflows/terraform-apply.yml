@@ -60,3 +60,28 @@ jobs:
             cd - > /dev/null
             echo "::endgroup::"
           done
+
+      - name: Summary
+        run: |
+          {
+            echo "## 🟢 Terraform apply complete"
+            echo
+            echo "Modules applied: ${{ steps.modules.outputs.list }}"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          IFS=',' read -r -a mods <<< "${{ steps.modules.outputs.list }}"
+          for m in "${mods[@]}"; do
+            cd "terraform_gcp/$m"
+            outputs=$(terraform output -json 2>/dev/null || echo '{}')
+            if [ "$outputs" != '{}' ] && [ -n "$outputs" ]; then
+              {
+                echo "### \`$m\`"
+                echo
+                echo '```json'
+                echo "$outputs" | jq 'with_entries(.value = .value.value)'
+                echo '```'
+                echo
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+            cd - > /dev/null
+          done
