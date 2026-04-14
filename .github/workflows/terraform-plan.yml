@@ -1,0 +1,68 @@
+name: Terraform Plan
+
+on:
+  pull_request:
+    paths:
+      - "terraform_gcp/**"
+      - ".github/workflows/terraform-plan.yml"
+
+concurrency:
+  group: tf-plan-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  id-token: write   # required for Workload Identity Federation
+  pull-requests: write
+
+jobs:
+  plan:
+    name: Plan changed modules
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module:
+          - 1_network
+          - 2_database
+          - 3_artifact_registry
+          - 4_secrets
+          - 5_pubsub
+          - 6_backend
+          - 7_frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/gcp-auth
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_TF_APPLIER_SA }}
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Plan ${{ matrix.module }}
+        id: plan
+        working-directory: terraform_gcp/${{ matrix.module }}
+        run: |
+          terraform init -input=false
+          terraform plan -no-color -input=false -out=tfplan | tee plan.txt
+          {
+            echo 'plan<<EOF'
+            sed -e 's/`/\\`/g' plan.txt | tail -c 60000
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Comment plan on PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const body = `### Terraform plan — \`${{ matrix.module }}\`\n\n<details><summary>output</summary>\n\n\`\`\`\n${{ steps.plan.outputs.plan }}\n\`\`\`\n</details>`;
+            await github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body
+            });

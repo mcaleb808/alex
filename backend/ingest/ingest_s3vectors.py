@@ -1,102 +1,65 @@
 """
-Lambda function for ingesting text into S3 Vectors with embeddings.
+Ingest handler for Alex — routes through backend.common.config so it runs on
+either the AWS stack (SageMaker + S3 Vectors) or the GCP stack (OpenAI +
+pgvector). The Lambda handler shape is preserved so the existing AWS API
+Gateway integration keeps working; the Cloud Run entry point calls
+`lambda_handler(event, None)` with a compatible event shape.
 """
 
+import datetime
 import json
 import os
-import boto3
-import datetime
 import uuid
 
-# Environment variables
-VECTOR_BUCKET = os.environ.get('VECTOR_BUCKET', 'alex-vectors')
-SAGEMAKER_ENDPOINT = os.environ.get('SAGEMAKER_ENDPOINT')
-INDEX_NAME = os.environ.get('INDEX_NAME', 'financial-research')
+try:
+    from common.config import get_embeddings, get_vectors
+except ImportError:  # when invoked from outside the bundled image layout
+    from backend.common.config import get_embeddings, get_vectors
 
-# Initialize AWS clients
-sagemaker_runtime = boto3.client('sagemaker-runtime')
-s3_vectors = boto3.client('s3vectors')
-
-
-def get_embedding(text):
-    """Get embedding vector from SageMaker endpoint."""
-    response = sagemaker_runtime.invoke_endpoint(
-        EndpointName=SAGEMAKER_ENDPOINT,
-        ContentType='application/json',
-        Body=json.dumps({'inputs': text})
-    )
-    
-    result = json.loads(response['Body'].read().decode())
-    # HuggingFace returns nested array [[[embedding]]], extract the actual embedding
-    if isinstance(result, list) and len(result) > 0:
-        if isinstance(result[0], list) and len(result[0]) > 0:
-            if isinstance(result[0][0], list):
-                return result[0][0]  # Extract from [[[embedding]]]
-            return result[0]  # Extract from [[embedding]]
-    return result  # Return as-is if not nested
+# Kept for AWS env parity — the GCP namespace comes from env `VECTOR_NAMESPACE`.
+INDEX_NAME = os.environ.get("INDEX_NAME", "financial-research")
 
 
-def lambda_handler(event, context):
+def lambda_handler(event, _context):
     """
-    Main Lambda handler.
-    Expects JSON body with:
-    {
-        "text": "Text to ingest",
-        "metadata": {
-            "source": "optional source",
-            "category": "optional category"
-        }
-    }
+    Accepts `event["body"]` (stringified JSON or dict) containing:
+        {"text": "…", "metadata": {...}}
     """
     try:
-        # Parse the request body
-        if isinstance(event.get('body'), str):
-            body = json.loads(event['body'])
-        else:
-            body = event.get('body', {})
-        
-        text = body.get('text')
-        metadata = body.get('metadata', {})
-        
+        body = event.get("body", {})
+        if isinstance(body, str):
+            body = json.loads(body)
+
+        text = body.get("text")
+        metadata = body.get("metadata", {}) or {}
+
         if not text:
             return {
-                'statusCode': 400,
-                'body': json.dumps({'error': 'Missing required field: text'})
+                "statusCode": 400,
+                "body": json.dumps({"error": "Missing required field: text"}),
             }
-        
-        # Get embedding from SageMaker
+
         print(f"Getting embedding for text: {text[:100]}...")
-        embedding = get_embedding(text)
-        
-        # Generate unique ID for the vector
+        embedding = get_embeddings().embed([text])[0]
+
         vector_id = str(uuid.uuid4())
-        
-        # Store in S3 Vectors
-        print(f"Storing vector in bucket: {VECTOR_BUCKET}, index: {INDEX_NAME}")
-        s3_vectors.put_vectors(
-            vectorBucketName=VECTOR_BUCKET,
-            indexName=INDEX_NAME,
-            vectors=[{
-                "key": vector_id,
-                "data": {"float32": embedding},
-                "metadata": {
-                    "text": text,
-                    "timestamp": datetime.datetime.utcnow().isoformat(),
-                    **metadata  # Include any additional metadata
-                }
-            }]
-        )
-        
-        return {
-            'statusCode': 200,
-            'body': json.dumps({
-                'message': 'Document indexed successfully',
-                'document_id': vector_id
-            })
+        enriched_metadata = {
+            "text": text,
+            "timestamp": datetime.datetime.utcnow().isoformat(),
+            **metadata,
         }
-    except Exception as e:
-        print(f"Error: {str(e)}")
+
+        print(f"Storing vector id={vector_id}")
+        get_vectors().put(vector_id, embedding, enriched_metadata)
+
         return {
-            'statusCode': 500,
-            'body': json.dumps({'error': str(e)})
+            "statusCode": 200,
+            "body": json.dumps({
+                "message": "Document indexed successfully",
+                "document_id": vector_id,
+            }),
         }
+
+    except Exception as exc:  # pragma: no cover — logged for platform visibility
+        print(f"Ingest error: {exc}")
+        return {"statusCode": 500, "body": json.dumps({"error": str(exc)})}

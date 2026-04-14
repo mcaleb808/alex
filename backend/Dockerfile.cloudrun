@@ -1,0 +1,50 @@
+# Unified Cloud Run Dockerfile. One image per Alex service, parameterised by
+# build arg. AWS `package_docker.py` flow is unchanged — this file is only
+# used by the GCP deploy pipeline.
+#
+#   docker build -f backend/Dockerfile.cloudrun \
+#     --build-arg SERVICE=planner \
+#     -t europe-west1-docker.pkg.dev/$PROJECT/alex-images/planner:$SHA \
+#     backend
+FROM python:3.12-slim AS base
+
+ARG SERVICE
+ENV SERVICE=${SERVICE}
+
+# uv is the course standard; faster than pip for deps we already lock.
+RUN pip install --no-cache-dir uv==0.5.20
+
+WORKDIR /app
+
+# Copy shared packages first so they cache when only service code changes.
+COPY common ./common
+COPY database ./database
+
+# Copy the target service's source.
+# We copy all services (cheap, <5MB total) so the ARG-driven CMD can resolve
+# any service name without Docker needing to interpolate ARG in COPY source.
+COPY planner   ./planner
+COPY tagger    ./tagger
+COPY reporter  ./reporter
+COPY charter   ./charter
+COPY retirement ./retirement
+COPY api       ./api
+COPY ingest    ./ingest
+
+WORKDIR /app/${SERVICE}
+
+# Install only the dependencies listed in pyproject.toml — we don't build the
+# service itself as a Python package (the app layout has multiple top-level
+# modules, which breaks setuptools auto-discovery). Code is picked up via
+# PYTHONPATH below. alex-database is installed editable from its sibling dir
+# since it resolves via [tool.uv.sources] to a local path.
+RUN uv pip compile pyproject.toml --universal --no-annotate -o /tmp/reqs.txt && \
+    sed -i '/alex[-_]database/d' /tmp/reqs.txt && \
+    uv pip install --system --no-cache -r /tmp/reqs.txt && \
+    uv pip install --system --no-cache -e /app/database
+
+ENV PYTHONPATH="/app:/app/${SERVICE}"
+ENV PORT=8080
+
+# Cloud Run sends health probes; FastAPI handles /healthz via common.cloudrun.
+CMD exec uvicorn cloudrun_app:app --host 0.0.0.0 --port ${PORT} --workers 1

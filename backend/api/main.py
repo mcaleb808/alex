@@ -29,6 +29,13 @@ from src.schemas import (
     JobType, JobStatus
 )
 
+# Cloud provider routing — AWS path keeps using boto3 SQS directly below,
+# GCP path gets a Pub/Sub publisher from get_queue().
+try:
+    from common.config import get_queue, cloud_provider
+except ImportError:  # local dev outside the Cloud Run image layout
+    from backend.common.config import get_queue, cloud_provider
+
 # Load environment variables
 load_dotenv(override=True)
 
@@ -93,10 +100,6 @@ async def general_exception_handler(request: Request, exc: Exception):
 
 # Initialize services
 db = Database()
-
-# SQS client for job queueing
-sqs_client = boto3.client('sqs', region_name=os.getenv('DEFAULT_AWS_REGION', 'us-east-1'))
-SQS_QUEUE_URL = os.getenv('SQS_QUEUE_URL', '')
 
 # Clerk authentication setup (exactly like saas reference)
 clerk_config = ClerkConfig(jwks_url=os.getenv("CLERK_JWKS_URL"))
@@ -510,22 +513,15 @@ async def trigger_analysis(request: AnalyzeRequest, clerk_user_id: str = Depends
         # Get the created job
         job = db.jobs.find_by_id(job_id)
 
-        # Send to SQS
-        if SQS_QUEUE_URL:
-            message = {
-                'job_id': str(job_id),
-                'clerk_user_id': clerk_user_id,
-                'analysis_type': request.analysis_type,
-                'options': request.options
-            }
-
-            sqs_client.send_message(
-                QueueUrl=SQS_QUEUE_URL,
-                MessageBody=json.dumps(message)
-            )
-            logger.info(f"Sent analysis job to SQS: {job_id}")
-        else:
-            logger.warning("SQS_QUEUE_URL not configured, job created but not queued")
+        # Dispatch job to the analysis queue (SQS on AWS, Pub/Sub on GCP).
+        message = {
+            'job_id': str(job_id),
+            'clerk_user_id': clerk_user_id,
+            'analysis_type': request.analysis_type,
+            'options': request.options
+        }
+        get_queue().send(message)
+        logger.info(f"Dispatched analysis job ({cloud_provider()}): {job_id}")
 
         return AnalyzeResponse(
             job_id=str(job_id),

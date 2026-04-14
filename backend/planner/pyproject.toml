@@ -12,6 +12,14 @@ dependencies = [
     "pydantic-ai>=1.0.6",
     "python-dotenv>=1.1.1",
     "tenacity>=9.1.2",
+    # Cloud Run / GCP runtime deps — no-op on AWS path.
+    "fastapi>=0.116",
+    "uvicorn[standard]>=0.35",
+    "anyio>=4.3",
+    "httpx>=0.28",
+    "psycopg[binary]>=3.2",
+    "google-cloud-pubsub>=2.23",
+    "google-auth>=2.35",
 ]
 
 [tool.uv.sources]

@@ -298,11 +298,21 @@ class Jobs(BaseModel):
 
 class Database:
     """Main database interface providing access to all models"""
-    
+
     def __init__(self, cluster_arn: str = None, secret_arn: str = None,
                  database: str = None, region: str = None):
-        """Initialize database with all model classes"""
-        self.client = DataAPIClient(cluster_arn, secret_arn, database, region)
+        """Initialize database with all model classes.
+
+        Picks the underlying client based on CLOUD_PROVIDER:
+        - "aws" (default): existing AWS Data API client (Aurora)
+        - "gcp": Cloud SQL psycopg client with the same public surface
+        """
+        import os
+        if os.environ.get("CLOUD_PROVIDER", "aws").lower() == "gcp":
+            from .cloud_adapters import CloudSQLClient
+            self.client = CloudSQLClient()
+        else:
+            self.client = DataAPIClient(cluster_arn, secret_arn, database, region)
         
         # Initialize all models
         self.users = Users(self.client)

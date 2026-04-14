@@ -1,0 +1,31 @@
+name: "GCP Authenticate"
+description: >
+  Assume one of the CI service accounts via Workload Identity Federation and
+  configure gcloud. Zero long-lived keys — the OIDC token minted by GH Actions
+  is exchanged with GCP STS for short-lived credentials scoped to the chosen SA.
+
+inputs:
+  workload_identity_provider:
+    description: "Fully-qualified WIF provider (from terraform output)"
+    required: true
+  service_account:
+    description: "SA email the workflow assumes (tf-applier / backend-deployer / frontend-deployer)"
+    required: true
+  project_id:
+    description: "GCP project"
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Authenticate to GCP
+      uses: google-github-actions/auth@v2
+      with:
+        workload_identity_provider: ${{ inputs.workload_identity_provider }}
+        service_account: ${{ inputs.service_account }}
+        create_credentials_file: true
+
+    - name: Set up gcloud
+      uses: google-github-actions/setup-gcloud@v2
+      with:
+        project_id: ${{ inputs.project_id }}

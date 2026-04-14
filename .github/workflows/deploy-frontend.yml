@@ -1,0 +1,62 @@
+name: Deploy Frontend
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "frontend/**"
+      - ".github/workflows/deploy-frontend.yml"
+
+concurrency:
+  group: deploy-frontend-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  GCP_PROJECT_ID: cyber-analyzer-492905
+  GCP_REGION: europe-west1
+
+jobs:
+  build-and-upload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: ./.github/actions/gcp-auth
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_FRONTEND_DEPLOYER_SA }}
+          project_id: ${{ env.GCP_PROJECT_ID }}
+
+      - name: Install deps
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build (NextJS static export)
+        working-directory: frontend
+        env:
+          NEXT_PUBLIC_API_URL: ${{ vars.API_URL }}
+          NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }}
+          NEXT_PUBLIC_CLERK_AFTER_SIGN_IN_URL: /dashboard
+          NEXT_PUBLIC_CLERK_AFTER_SIGN_UP_URL: /dashboard
+        run: npm run build
+
+      - name: Sync to GCS
+        run: |
+          BUCKET=$(gcloud storage buckets list --project=${{ env.GCP_PROJECT_ID }} \
+            --filter="name~alex-frontend" --format='value(name)' | head -1)
+          if [ -z "$BUCKET" ]; then
+            echo "No frontend bucket found — run terraform_gcp/7_frontend first"; exit 1
+          fi
+          gcloud storage rsync frontend/out "gs://$BUCKET" --recursive --delete-unmatched-destination-objects
+          echo "Uploaded to gs://$BUCKET — https://storage.googleapis.com/$BUCKET/index.html"

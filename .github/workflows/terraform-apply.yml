@@ -1,0 +1,62 @@
+name: Terraform Apply
+
+on:
+  workflow_dispatch:
+    inputs:
+      modules:
+        description: "Comma-separated modules to apply (e.g. 6_backend,7_frontend). Empty = all."
+        required: false
+        default: ""
+  push:
+    branches: [main]
+    paths:
+      - "terraform_gcp/**"
+      - ".github/workflows/terraform-apply.yml"
+
+concurrency:
+  group: tf-apply
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  apply:
+    name: Apply infra
+    runs-on: ubuntu-latest
+    environment: prod    # GH environment protection rule: require manual approval
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/gcp-auth
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_TF_APPLIER_SA }}
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Compute modules to apply (in dependency order)
+        id: modules
+        run: |
+          if [ -n "${{ inputs.modules }}" ]; then
+            echo "list=${{ inputs.modules }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "list=1_network,2_database,3_artifact_registry,4_secrets,5_pubsub,6_backend,7_frontend" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Apply each module in order
+        run: |
+          set -euo pipefail
+          IFS=',' read -r -a mods <<< "${{ steps.modules.outputs.list }}"
+          for m in "${mods[@]}"; do
+            echo "::group::terraform apply $m"
+            cd "terraform_gcp/$m"
+            terraform init -input=false
+            terraform apply -auto-approve -input=false
+            cd - > /dev/null
+            echo "::endgroup::"
+          done

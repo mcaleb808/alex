@@ -1,0 +1,74 @@
+name: _cloud-run-deploy
+
+# Reusable workflow: builds one service's Docker image, pushes to Artifact
+# Registry, deploys a new Cloud Run revision with the SHA tag.
+
+on:
+  workflow_call:
+    inputs:
+      service:
+        required: true
+        type: string
+      image_tag:
+        required: true
+        type: string
+      project_id:
+        required: true
+        type: string
+      region:
+        required: true
+        type: string
+      registry_url:
+        required: true
+        type: string
+    secrets:
+      wif_provider:
+        required: true
+      deployer_sa:
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/gcp-auth
+        with:
+          workload_identity_provider: ${{ secrets.wif_provider }}
+          service_account: ${{ secrets.deployer_sa }}
+          project_id: ${{ inputs.project_id }}
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker ${{ inputs.region }}-docker.pkg.dev --quiet
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build + push image
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          file: backend/Dockerfile.cloudrun
+          platforms: linux/amd64
+          push: true
+          build-args: |
+            SERVICE=${{ inputs.service }}
+          tags: |
+            ${{ inputs.registry_url }}/${{ inputs.service }}:${{ inputs.image_tag }}
+            ${{ inputs.registry_url }}/${{ inputs.service }}:latest
+          cache-from: type=gha,scope=${{ inputs.service }}
+          cache-to: type=gha,mode=max,scope=${{ inputs.service }}
+
+      - name: Deploy Cloud Run revision
+        run: |
+          gcloud run deploy alex-${{ inputs.service }} \
+            --project=${{ inputs.project_id }} \
+            --region=${{ inputs.region }} \
+            --image=${{ inputs.registry_url }}/${{ inputs.service }}:${{ inputs.image_tag }} \
+            --revision-suffix=${{ inputs.image_tag }} \
+            --quiet

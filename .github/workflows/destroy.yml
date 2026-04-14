@@ -1,0 +1,47 @@
+name: Destroy (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      modules:
+        description: "Comma-separated modules to destroy (default = all, reverse order)"
+        required: false
+        default: "7_frontend,6_backend,5_pubsub,4_secrets,3_artifact_registry,2_database,1_network"
+      confirm:
+        description: 'Type "destroy-alex" to confirm.'
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  destroy:
+    if: ${{ inputs.confirm == 'destroy-alex' }}
+    runs-on: ubuntu-latest
+    environment: prod
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/gcp-auth
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_TF_APPLIER_SA }}
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Destroy modules in order
+        run: |
+          set -euo pipefail
+          IFS=',' read -r -a mods <<< "${{ inputs.modules }}"
+          for m in "${mods[@]}"; do
+            echo "::group::terraform destroy $m"
+            cd "terraform_gcp/$m"
+            terraform init -input=false
+            terraform destroy -auto-approve -input=false
+            cd - > /dev/null
+            echo "::endgroup::"
+          done

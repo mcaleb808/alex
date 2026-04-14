@@ -1,0 +1,25 @@
+steps:
+  - name: "gcr.io/cloud-builders/docker"
+    args:
+      - build
+      - -f
+      - Dockerfile.cloudrun
+      - --build-arg
+      - SERVICE=${_SERVICE}
+      - -t
+      - europe-west1-docker.pkg.dev/$PROJECT_ID/alex-images/${_SERVICE}:${_TAG}
+      - -t
+      - europe-west1-docker.pkg.dev/$PROJECT_ID/alex-images/${_SERVICE}:latest
+      - .
+
+images:
+  - europe-west1-docker.pkg.dev/$PROJECT_ID/alex-images/${_SERVICE}:${_TAG}
+  - europe-west1-docker.pkg.dev/$PROJECT_ID/alex-images/${_SERVICE}:latest
+
+options:
+  machineType: E2_HIGHCPU_8
+  logging: CLOUD_LOGGING_ONLY
+
+substitutions:
+  _SERVICE: api
+  _TAG: bootstrap

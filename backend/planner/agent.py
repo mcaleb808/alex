@@ -4,7 +4,6 @@ Financial Planner Orchestrator Agent - coordinates portfolio analysis across spe
 
 import os
 import json
-import boto3
 import logging
 from typing import Dict, List, Any, Optional
 from datetime import datetime
@@ -12,14 +11,17 @@ from dataclasses import dataclass
 
 from agents import function_tool, RunContextWrapper
 
+# Cloud-provider-agnostic agent-to-agent invoker (Lambda on AWS, Cloud Run on GCP)
+try:
+    from common import invoker as agent_invoker
+except ImportError:
+    from backend.common import invoker as agent_invoker
+
 logger = logging.getLogger()
 
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-5-nano")
 
-# Initialize Lambda client
-lambda_client = boto3.client("lambda")
-
-# Lambda function names from environment
+# Retained for AWS backward-compatibility; unused on GCP.
 TAGGER_FUNCTION = os.getenv("TAGGER_FUNCTION", "alex-tagger")
 REPORTER_FUNCTION = os.getenv("REPORTER_FUNCTION", "alex-reporter")
 CHARTER_FUNCTION = os.getenv("CHARTER_FUNCTION", "alex-charter")
@@ -36,37 +38,17 @@ class PlannerContext:
 async def invoke_lambda_agent(
     agent_name: str, function_name: str, payload: Dict[str, Any]
 ) -> Dict[str, Any]:
-    """Invoke a Lambda function for an agent."""
+    """Invoke another agent by logical name.
 
-    # For local testing with mocked agents
-    if MOCK_LAMBDAS:
-        logger.info(f"[MOCK] Would invoke {agent_name} with payload: {json.dumps(payload)[:200]}")
-        return {"success": True, "message": f"[Mock] {agent_name} completed", "mock": True}
-
+    The `function_name` parameter is retained for AWS back-compat but ignored
+    on the GCP path — routing is handled inside `common.invoker` via the
+    corresponding env var (`{AGENT}_URL` on GCP, `{AGENT}_FUNCTION` on AWS).
+    """
     try:
-        logger.info(f"Invoking {agent_name} Lambda: {function_name}")
-
-        response = lambda_client.invoke(
-            FunctionName=function_name,
-            InvocationType="RequestResponse",
-            Payload=json.dumps(payload),
-        )
-
-        result = json.loads(response["Payload"].read())
-
-        # Unwrap Lambda response if it has the standard format
-        if isinstance(result, dict) and "statusCode" in result and "body" in result:
-            if isinstance(result["body"], str):
-                try:
-                    result = json.loads(result["body"])
-                except json.JSONDecodeError:
-                    result = {"message": result["body"]}
-            else:
-                result = result["body"]
-
-        logger.info(f"{agent_name} completed successfully")
+        logger.info(f"Invoking {agent_name}")
+        result = await agent_invoker.invoke(agent_name, payload)
+        logger.info(f"{agent_name} completed")
         return result
-
     except Exception as e:
         logger.error(f"Error invoking {agent_name}: {e}")
         return {"error": str(e)}
@@ -112,24 +94,14 @@ def handle_missing_instruments(job_id: str, db) -> None:
         )
 
         try:
-            response = lambda_client.invoke(
-                FunctionName=TAGGER_FUNCTION,
-                InvocationType="RequestResponse",
-                Payload=json.dumps({"instruments": missing}),
-            )
-
-            result = json.loads(response["Payload"].read())
-
-            if isinstance(result, dict) and "statusCode" in result:
-                if result["statusCode"] == 200:
-                    logger.info(
-                        f"Planner: InstrumentTagger completed - Tagged {len(missing)} instruments"
-                    )
-                else:
-                    logger.error(
-                        f"Planner: InstrumentTagger failed with status {result['statusCode']}"
-                    )
-
+            import asyncio
+            result = asyncio.run(agent_invoker.invoke("Tagger", {"instruments": missing}))
+            if isinstance(result, dict) and result.get("error"):
+                logger.error(f"Planner: InstrumentTagger failed: {result['error']}")
+            else:
+                logger.info(
+                    f"Planner: InstrumentTagger completed - Tagged {len(missing)} instruments"
+                )
         except Exception as e:
             logger.error(f"Planner: Error tagging instruments: {e}")
     else:

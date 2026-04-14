@@ -13,7 +13,11 @@ dependencies = [
     "python-dotenv>=1.1.1",
     "python-jose>=3.5.0",
     "uvicorn>=0.35.0",
+    "anyio>=4.3",
+    "psycopg[binary]>=3.2",
+    "google-cloud-pubsub>=2.23",
+    "google-auth>=2.35",
 ]
 
 [tool.uv.sources]
-alex-database = { workspace = true }
+alex-database = { path = "../database", editable = true }

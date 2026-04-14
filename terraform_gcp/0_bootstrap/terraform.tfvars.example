@@ -1,0 +1,6 @@
+project_id         = "cyber-analyzer-492905"
+project_number     = "879529580239" # Run: gcloud projects describe cyber-analyzer-492905 --format='value(projectNumber)'
+region             = "europe-west1"
+github_owner       = "mcaleb808"
+github_repo        = "alex"
+billing_account_id = "" # Optional. Run: gcloud billing accounts list

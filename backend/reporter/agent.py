@@ -127,46 +127,21 @@ async def get_market_insights(
         Relevant market context and insights
     """
     try:
-        import boto3
+        # Route via the cloud-provider adapters. AWS uses SageMaker+S3Vectors,
+        # GCP uses OpenAI embeddings + pgvector — same semantics either way.
+        try:
+            from common.config import get_embeddings, get_vectors
+        except ImportError:
+            from backend.common.config import get_embeddings, get_vectors
 
-        # Get account ID
-        sts = boto3.client("sts")
-        account_id = sts.get_caller_identity()["Account"]
-        bucket = f"alex-vectors-{account_id}"
-
-        # Get embeddings
-        sagemaker_region = os.getenv("DEFAULT_AWS_REGION", "us-east-1")
-        sagemaker = boto3.client("sagemaker-runtime", region_name=sagemaker_region)
-        endpoint_name = os.getenv("SAGEMAKER_ENDPOINT", "alex-embedding-endpoint")
         query = f"market analysis {' '.join(symbols[:5])}" if symbols else "market outlook"
-
-        response = sagemaker.invoke_endpoint(
-            EndpointName=endpoint_name,
-            ContentType="application/json",
-            Body=json.dumps({"inputs": query}),
-        )
-
-        result = json.loads(response["Body"].read().decode())
-        # Extract embedding (handle nested arrays)
-        if isinstance(result, list) and result:
-            embedding = result[0][0] if isinstance(result[0], list) else result[0]
-        else:
-            embedding = result
-
-        # Search vectors
-        s3v = boto3.client("s3vectors", region_name=sagemaker_region)
-        response = s3v.query_vectors(
-            vectorBucketName=bucket,
-            indexName="financial-research",
-            queryVector={"float32": embedding},
-            topK=3,
-            returnMetadata=True,
-        )
+        embedding = get_embeddings().embed([query])[0]
+        matches = get_vectors().query(embedding, k=3)
 
         # Format insights
         insights = []
-        for vector in response.get("vectors", []):
-            metadata = vector.get("metadata", {})
+        for vector in matches:
+            metadata = vector.get("metadata", {}) or {}
             text = metadata.get("text", "")[:200]
             if text:
                 company = metadata.get("company_name", "")

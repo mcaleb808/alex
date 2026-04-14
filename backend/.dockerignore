@@ -1,0 +1,10 @@
+**/__pycache__
+**/*.pyc
+**/.venv
+**/.pytest_cache
+**/*.zip
+**/*_lambda.zip
+**/test_*.py
+**/test_full.py
+**/test_simple.py
+.DS_Store
