@@ -113,12 +113,12 @@ resource "google_service_account" "frontend_deployer" {
 
 resource "google_project_iam_member" "frontend_deployer_roles" {
   for_each = toset([
-    "roles/storage.admin",                # gcloud builds submit uploads source to gs://<proj>_cloudbuild via resumable upload; needs full storage access on that bucket
-    "roles/compute.loadBalancerAdmin",    # CDN cache invalidation
-    "roles/run.developer",                # gcloud run deploy alex-frontend
-    "roles/cloudbuild.builds.editor",     # gcloud builds submit
-    "roles/iam.serviceAccountUser",       # set runtime SA on Cloud Run revisions
-    "roles/artifactregistry.writer",      # Cloud Build pushes the built image
+    "roles/storage.admin",             # gcloud builds submit uploads source to gs://<proj>_cloudbuild via resumable upload; needs full storage access on that bucket
+    "roles/compute.loadBalancerAdmin", # CDN cache invalidation
+    "roles/run.developer",             # gcloud run deploy alex-frontend
+    "roles/cloudbuild.builds.editor",  # gcloud builds submit
+    "roles/iam.serviceAccountUser",    # set runtime SA on Cloud Run revisions
+    "roles/artifactregistry.writer",   # Cloud Build pushes the built image
   ])
   project = var.project_id
   role    = each.value
