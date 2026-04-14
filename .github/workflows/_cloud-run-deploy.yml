@@ -78,17 +78,8 @@ jobs:
           URL=$(gcloud run services describe alex-${{ inputs.service }} \
             --project=${{ inputs.project_id }} --region=${{ inputs.region }} \
             --format='value(status.url)')
-          REV=$(gcloud run services describe alex-${{ inputs.service }} \
-            --project=${{ inputs.project_id }} --region=${{ inputs.region }} \
-            --format='value(status.latestReadyRevisionName)')
           {
-            echo "## ✅ Deployed \`alex-${{ inputs.service }}\`"
-            echo
-            echo "| | |"
-            echo "|---|---|"
-            echo "| Service URL | <$URL> |"
-            echo "| Revision | \`$REV\` |"
-            echo "| Image | \`${{ inputs.registry_url }}/${{ inputs.service }}:${{ inputs.image_tag }}\` |"
-            echo "| Logs | [Cloud Logging](https://console.cloud.google.com/run/detail/${{ inputs.region }}/alex-${{ inputs.service }}/logs?project=${{ inputs.project_id }}) |"
-            echo "| Console | [Cloud Run](https://console.cloud.google.com/run/detail/${{ inputs.region }}/alex-${{ inputs.service }}/metrics?project=${{ inputs.project_id }}) |"
+            echo "## Deployed alex-${{ inputs.service }}"
+            echo "- Service: <$URL>"
+            echo "- Logs: https://console.cloud.google.com/run/detail/${{ inputs.region }}/alex-${{ inputs.service }}/logs?project=${{ inputs.project_id }}"
           } >> "$GITHUB_STEP_SUMMARY"
